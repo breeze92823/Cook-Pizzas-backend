@@ -10,7 +10,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // Lobby test rooms are typed loosely: the state classes come from schema().
 type Any = any;
 
-describe("lobby + kitchen rooms", () => {
+describe("lobby room + pad teams", () => {
   let colyseus: ColyseusTestServer<typeof appConfig>;
   before(async () => {
     colyseus = await testServer();
@@ -57,7 +57,7 @@ describe("lobby + kitchen rooms", () => {
     assert.strictEqual(p.avatar, '{"equipped":{}}');
   });
 
-  it("a full pad team gets its own private kitchen sized to the team; strangers are refused", async () => {
+  it("a full pad team becomes one team in the lobby room; strangers stay out of it", async () => {
     const lobby: Any = await colyseus.createRoom("lobby", {});
     const a = await colyseus.connectTo(lobby, { name: "A" });
     const b = await colyseus.connectTo(lobby, { name: "B" });
@@ -88,67 +88,36 @@ describe("lobby + kitchen rooms", () => {
     assert.strictEqual(pad.phase, "starting");
     assert.ok(starts.a && starts.b && !starts.c);
     assert.strictEqual(starts.a.team, starts.b.team, "one team");
-    assert.notStrictEqual(starts.a.ticket, starts.b.ticket);
-    assert.strictEqual(starts.a.host, true, "the first member opens the kitchen");
-    assert.strictEqual(starts.b.host, false);
-    assert.deepStrictEqual(starts.a.tickets, [starts.a.ticket, starts.b.ticket]);
-    assert.strictEqual(starts.b.tickets, undefined, "only the host gets every ticket");
+    assert.strictEqual(starts.a.size, 2);
+    const pa = lobby.state.players.get(a.sessionId);
+    const pb = lobby.state.players.get(b.sessionId);
+    const pc = lobby.state.players.get(c.sessionId);
+    assert.strictEqual(pa.team, starts.a.team);
+    assert.strictEqual(pb.team, starts.a.team);
+    assert.strictEqual(pc.team, "", "the stranger stays on the street");
+    assert.strictEqual(lobby.state.teams.get(starts.a.team).size, 2);
+    assert.strictEqual(lobby.clients.length, 3, "nobody changes room");
 
-    // The host creates the kitchen (on Bloxity: through a freshly resolved endpoint) and says where.
-    const where: Any[] = [];
-    b.onMessage("kitchen", (m) => where.push(m));
-    const ka = await colyseus.sdk.create("kitchen", { size: starts.a.size, tickets: starts.a.tickets, ticket: starts.a.ticket, private: true, name: "A" });
-    b.send("kitchenOpen", { team: starts.a.team, where: ka.roomId }); // not the host: ignored
-    a.send("kitchenOpen", { team: starts.a.team, where: "bad where!" }); // malformed: ignored
-    await sleep(50);
-    assert.strictEqual(where.length, 0);
-    a.send("kitchenOpen", { team: starts.a.team, where: `relay-1~${ka.roomId}` });
-    await sleep(50);
-    assert.deepStrictEqual(where, [{ team: starts.a.team, where: `relay-1~${ka.roomId}` }]);
-
-    const kitchen: Any = colyseus.getRoomById(ka.roomId);
-    assert.strictEqual(kitchen.maxClients, 2);
-    await assert.rejects(colyseus.sdk.join("kitchen", { ticket: starts.b.ticket }), "private: never matched by join / joinOrCreate");
-
-    await assert.rejects(colyseus.sdk.joinById(ka.roomId, { name: "C" }), "no ticket: refused");
-    await assert.rejects(colyseus.sdk.joinById(ka.roomId, { ticket: "made-up" }), "bad ticket: refused");
-    await assert.rejects(colyseus.sdk.joinById(ka.roomId, { ticket: starts.a.ticket }), "a ticket seats one player");
-    const kb = await colyseus.sdk.joinById(ka.roomId, { ticket: starts.b.ticket, name: "B" });
-    await sleep(50);
-    assert.strictEqual(kitchen.state.players.size, 2);
-    assert.strictEqual(kitchen.state.size, 2);
-
-    kb.send("pose", { x: 397, z: -2, hold: "carry" });
-    await sleep(50);
-    assert.strictEqual(kitchen.state.players.get(kb.sessionId).hold, "carry");
-    await ka.leave();
-    await kb.leave();
-  });
-
-  it("a host that cannot open the kitchen (or leaves) sends the rest of the team offline", async () => {
-    const lobby: Any = await colyseus.createRoom("lobby", {});
-    const a = await colyseus.connectTo(lobby, { name: "A" });
-    const b = await colyseus.connectTo(lobby, { name: "B" });
-    const starts: Record<string, Any> = {};
-    a.onMessage("start", (m) => (starts.a = m));
-    b.onMessage("start", (m) => (starts.b = m));
-    const failed: Any[] = [];
-    b.onMessage("startFailed", (m) => failed.push(m));
-    b.onMessage("kitchen", () => assert.fail("no kitchen was opened"));
+    // A chef in a kitchen can't take a pad or start a solo run until back on the street.
+    const aRefused: Any[] = [];
+    a.onMessage("padRefused", (m) => aRefused.push(m));
     a.send("padEnter", { pad: 0 });
-    await sleep(30);
-    a.send("padSize", { size: 2 });
-    await sleep(30);
-    b.send("padEnter", { pad: 0 });
-    await sleep(100);
-    b.send("kitchenFailed", { team: starts.a.team }); // not the host: ignored
+    a.send("solo");
+    await sleep(80);
+    assert.deepStrictEqual(aRefused[0], { pad: 0, reason: "kitchen" });
+    assert.strictEqual(lobby.state.teams.size, 1);
+
+    b.send("pose", { x: 397, z: -2, hold: "carry" });
     await sleep(50);
-    assert.strictEqual(failed.length, 0);
-    a.send("kitchenFailed", { team: starts.a.team });
+    assert.strictEqual(pb.hold, "carry");
+
+    // Gone for good: off the team; the last one out ends it.
+    await b.leave();
     await sleep(50);
-    assert.deepStrictEqual(failed, [{ pad: 0 }]);
-    a.send("kitchenOpen", { team: starts.a.team, where: "late" }); // too late: the team is closed
+    a.send("leaveTeam");
     await sleep(50);
+    assert.strictEqual(pa.team, "");
+    assert.strictEqual(lobby.state.teams.size, 0);
   });
 
   it("solo (size 1 or the PLAY pad) gets a 1-seat kitchen; friends-only keeps strangers out; an empty pad resets", async () => {
@@ -168,9 +137,12 @@ describe("lobby + kitchen rooms", () => {
     await sleep(150);
     assert.strictEqual(aStarts.length, 1);
     assert.strictEqual(aStarts[0].size, 1);
-    assert.strictEqual(aStarts[0].host, true);
-    assert.strictEqual(aStarts[0].tickets.length, 1);
 
+    a.send("solo"); // already cooking: ignored
+    await sleep(80);
+    assert.strictEqual(aStarts.length, 1);
+    a.send("leaveTeam");
+    await sleep(30);
     a.send("solo");
     await sleep(150);
     assert.strictEqual(aStarts.length, 2);

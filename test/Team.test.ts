@@ -3,9 +3,9 @@ import type { ColyseusTestServer } from "@colyseus/testing";
 
 import type appConfig from "../src/app.config.js";
 import { TEAM_GOAL_PER_SEAT } from "../src/constants.js";
-import { makeTickets } from "../src/rooms/KitchenRoom.js";
 import { sanitizeSave } from "../src/save.js";
 import { testServer } from "./server.js";
+import { formTeam } from "./teams.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 type Any = any;
@@ -17,12 +17,13 @@ describe("team goal, hats, progression save fields", () => {
   });
   beforeEach(async () => await colyseus.cleanup());
 
-  it("a kitchen counts sales toward the team goal (rate-limited) and announces it once", async () => {
-    const tickets = makeTickets(2);
-    const kitchen: Any = await colyseus.createRoom("kitchen", { size: 2, tickets });
+  it("a team counts sales toward the team goal (rate-limited) and announces it once", async () => {
+    const lobby: Any = await colyseus.createRoom("lobby", {});
+    const a = await colyseus.connectTo(lobby, { name: "A" });
+    const b = await colyseus.connectTo(lobby, { name: "B" });
+    const [sa] = await formTeam([a, b]);
+    const kitchen = { state: lobby.state.teams.get(sa.team) };
     assert.strictEqual(kitchen.state.goalCount, TEAM_GOAL_PER_SEAT * 2);
-    const a = await colyseus.sdk.joinById(kitchen.roomId, { ticket: tickets[0], name: "A" });
-    const b = await colyseus.sdk.joinById(kitchen.roomId, { ticket: tickets[1], name: "B" });
     let announced = 0;
     a.onMessage("teamGoal", () => announced++);
     b.onMessage("teamGoal", () => {});
@@ -37,15 +38,13 @@ describe("team goal, hats, progression save fields", () => {
     await sleep(80);
     assert.strictEqual(kitchen.state.goalDone, kitchen.state.goalCount);
     assert.strictEqual(announced, 1);
-    await a.leave();
-    await b.leave();
   });
 
   it("counts intro skip votes once per member and tells everyone", async () => {
-    const tickets = makeTickets(2);
-    const kitchen: Any = await colyseus.createRoom("kitchen", { size: 2, tickets });
-    const a = await colyseus.sdk.joinById(kitchen.roomId, { ticket: tickets[0], name: "A" });
-    const b = await colyseus.sdk.joinById(kitchen.roomId, { ticket: tickets[1], name: "B" });
+    const lobby: Any = await colyseus.createRoom("lobby", {});
+    const a = await colyseus.connectTo(lobby, { name: "A" });
+    const b = await colyseus.connectTo(lobby, { name: "B" });
+    await formTeam([a, b]);
     const seen: Any[] = [];
     a.onMessage("introSkip", (m) => seen.push(m));
     b.onMessage("introSkip", () => {});
@@ -56,11 +55,12 @@ describe("team goal, hats, progression save fields", () => {
     b.send("skipIntro");
     await sleep(80);
     assert.deepStrictEqual(seen[seen.length - 1], { votes: 2, total: 2 });
-    await a.leave();
-    await b.leave();
+    b.send("leaveTeam"); // a member going back to the street re-counts
+    await sleep(80);
+    assert.deepStrictEqual(seen[seen.length - 1], { votes: 1, total: 1 });
   });
 
-  it("relays a hat id (bounded) in both rooms", async () => {
+  it("relays a hat id (bounded)", async () => {
     const lobby: Any = await colyseus.createRoom("lobby", {});
     const c = await colyseus.connectTo(lobby, { name: "H", hat: "chef" });
     await sleep(50);

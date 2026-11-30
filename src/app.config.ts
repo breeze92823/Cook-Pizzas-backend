@@ -2,7 +2,6 @@ import cors from "cors";
 import { defineServer, defineRoom, monitor, playground, WebSocketTransport } from "colyseus";
 
 import { LobbyRoom } from "./rooms/LobbyRoom.js";
-import { KitchenRoom } from "./rooms/KitchenRoom.js";
 import { MAX_PAYLOAD_BYTES } from "./constants.js";
 
 const server = defineServer({
@@ -12,9 +11,7 @@ const server = defineServer({
     // The shared lobby: joinOrCreate("lobby", { token, name, pfp, title, avatar, pose }).
     // LOBBY_MAX_CLIENTS per room; full lobbies spill into a fresh one.
     lobby: defineRoom(LobbyRoom),
-    // One private room per team (1..4 seats), created by the lobby when a pad starts; joined
-    // with joinById(roomId, { ticket, ... }).
-    kitchen: defineRoom(KitchenRoom),
+    // Pad teams cook inside the lobby room (src/teams.ts): Bloxity's relay reaches no other room.
   },
 
   express: (app) => {

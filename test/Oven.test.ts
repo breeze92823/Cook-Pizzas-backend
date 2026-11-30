@@ -3,40 +3,41 @@ import type { ColyseusTestServer } from "@colyseus/testing";
 
 import type appConfig from "../src/app.config.js";
 import { OVEN_LOAD_S, OVEN_OVERBAKE, OVEN_RESERVE_S, OVEN_UNLOAD_S } from "../src/constants.js";
-import { makeTickets, stepSlot } from "../src/rooms/KitchenRoom.js";
+import { stepSlot } from "../src/teams.js";
 import { OvenSlot } from "../src/rooms/schema/PizzeriaState.js";
 import { testServer } from "./server.js";
+import { formTeam } from "./teams.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 type Any = any;
 
-describe("kitchen seats, prep spots and the shared oven", () => {
+describe("team seats, prep spots and the shared oven", () => {
   let colyseus: ColyseusTestServer<typeof appConfig>;
   before(async () => {
     colyseus = await testServer();
   });
   beforeEach(async () => await colyseus.cleanup());
 
-  it("gives each chef the lowest free seat and relays their prep stage", async () => {
-    const tickets = makeTickets(3);
-    const kitchen: Any = await colyseus.createRoom("kitchen", { size: 3, tickets });
-    assert.strictEqual(kitchen.state.ovens.length, 3);
-    const a = await colyseus.sdk.joinById(kitchen.roomId, { ticket: tickets[0], name: "A" });
-    const b = await colyseus.sdk.joinById(kitchen.roomId, { ticket: tickets[1], name: "B" });
-    await sleep(50);
-    assert.strictEqual(kitchen.state.players.get(a.sessionId).seat, 0);
-    assert.strictEqual(kitchen.state.players.get(b.sessionId).seat, 1);
-    await a.leave();
-    await sleep(50);
-    const c = await colyseus.sdk.joinById(kitchen.roomId, { ticket: tickets[2], name: "C" });
-    await sleep(50);
-    assert.strictEqual(kitchen.state.players.get(c.sessionId).seat, 0); // A's seat freed up
+  it("seats each chef in pad order, relays their prep stage, and ends the team when all leave", async () => {
+    const lobby: Any = await colyseus.createRoom("lobby", {});
+    const a = await colyseus.connectTo(lobby, { name: "A" });
+    const b = await colyseus.connectTo(lobby, { name: "B" });
+    const c = await colyseus.connectTo(lobby, { name: "C" });
+    const [sa] = await formTeam([a, b, c]);
+    const team = lobby.state.teams.get(sa.team);
+    assert.strictEqual(team.ovens.length, 3);
+    assert.strictEqual(lobby.state.players.get(a.sessionId).seat, 0);
+    assert.strictEqual(lobby.state.players.get(b.sessionId).seat, 1);
+    assert.strictEqual(lobby.state.players.get(c.sessionId).seat, 2);
     b.send("prepStage", { stage: "sauced" });
     b.send("prepStage", { stage: "<script>" }); // unknown: ignored
     await sleep(50);
-    assert.strictEqual(kitchen.state.players.get(b.sessionId).prep, "sauced");
-    await b.leave();
-    await c.leave();
+    assert.strictEqual(lobby.state.players.get(b.sessionId).prep, "sauced");
+    for (const x of [a, b, c]) x.send("leaveTeam");
+    await sleep(50);
+    assert.strictEqual(lobby.state.players.get(b.sessionId).team, "");
+    assert.strictEqual(lobby.state.players.get(b.sessionId).prep, "");
+    assert.strictEqual(lobby.state.teams.size, 0, "the last one out ends the team");
   });
 
   it("steps a slot through load, bake, done and burns it when nobody pulls", () => {
@@ -56,10 +57,14 @@ describe("kitchen seats, prep spots and the shared oven", () => {
   });
 
   it("lets a teammate pull a done pizza, keeps it for its owner, then hands it over", async () => {
-    const tickets = makeTickets(2);
-    const kitchen: Any = await colyseus.createRoom("kitchen", { size: 2, tickets });
-    const a = await colyseus.sdk.joinById(kitchen.roomId, { ticket: tickets[0], name: "A" });
-    const b = await colyseus.sdk.joinById(kitchen.roomId, { ticket: tickets[1], name: "B" });
+    const lobby: Any = await colyseus.createRoom("lobby", {});
+    const a = await colyseus.connectTo(lobby, { name: "A" });
+    const b = await colyseus.connectTo(lobby, { name: "B" });
+    const stranger = await colyseus.connectTo(lobby, { name: "S" });
+    const strangerSaw: Any[] = [];
+    stranger.onMessage("ovenPulled", (m) => strangerSaw.push(m));
+    const [sa] = await formTeam([a, b]);
+    const kitchen = { state: lobby.state.teams.get(sa.team) };
     const pulled: Any[] = [];
     const bTaken: Any[] = [];
     const bRefused: Any[] = [];
@@ -105,7 +110,7 @@ describe("kitchen seats, prep spots and the shared oven", () => {
     assert.strictEqual(bTaken[0].golden, true);
     assert.strictEqual(bTaken[0].recipe, "toppings");
     assert.strictEqual(bTaken[0].prepTime, 12);
-    await a.leave();
-    await b.leave();
+    assert.strictEqual(strangerSaw.length, 0, "other players never get a team's messages");
+    stranger.send("ovenPull", { slot: 0 }); // not on a team: ignored
   });
 });

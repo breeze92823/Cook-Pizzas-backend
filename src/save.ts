@@ -73,7 +73,7 @@ export function sanitizeKitchen(raw: unknown) {
     cash: int(k.cash, SAVE_LIMITS.cash),
     owned: ids(k.owned),
     day: int(k.day, SAVE_LIMITS.day, 1),
-    minutes: num(k.minutes, 24 * 60, 0),
+    minutes: num(k.minutes, 26 * 60, 0), // the kitchen day runs to 2 AM (client KITCHEN.clock.end)
     dough: int(k.dough, SAVE_LIMITS.count),
     bag: int(k.bag, 100),
     bagGold: int(k.bagGold, 100),

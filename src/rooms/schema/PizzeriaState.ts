@@ -1,6 +1,6 @@
 import { schema, t, type SchemaType } from "@colyseus/schema";
 
-// One player in a room (lobby or kitchen): who they are (verified on the server), how they look
+// One player in the lobby room: who they are (verified on the server), how they look
 // (Bloxity avatar) and where they are, so every client draws the others
 // (client src/net/remotePlayers.js).
 export const PlayerState = schema(
@@ -21,9 +21,12 @@ export const PlayerState = schema(
     hold: t.string().default(""), // what the hands carry ("" = nothing; "item", "carry", "gun", "high5")
     hat: t.string().default(""), // cosmetic hat id ("" = none; client COSMETICS.hat)
     outfit: t.string().default(""), // worn class outfit = class id ("" = none; client CLASSES)
-    pad: t.int8().default(-1), // lobby only: the team pad the player stands in, -1 = none
-    seat: t.int8().default(-1), // kitchen only: 0..size-1, picks this chef's prep spot on the island
-    prep: t.string().default(""), // kitchen only: the stage of the pizza on their prep spot ("" = none)
+    pad: t.int8().default(-1), // the team pad the player stands in, -1 = none
+    // The team (LobbyState.teams key) this chef cooks with, "" = on the street. Clients draw only
+    // the players with their own team: on the street the ones with "", in a kitchen their team.
+    team: t.string().default(""),
+    seat: t.int8().default(-1), // in a team: 0..size-1, picks this chef's prep spot on the island
+    prep: t.string().default(""), // in a team: the stage of the pizza on their prep spot ("" = none)
   },
   "PlayerState",
 );
@@ -44,17 +47,7 @@ export const PadState = schema(
 );
 export type PadState = SchemaType<typeof PadState>;
 
-// `lobby` room: everyone on the night street + the team pads.
-export const LobbyState = schema(
-  {
-    players: t.map(PlayerState), // keyed by sessionId
-    pads: t.array(PadState),
-  },
-  "LobbyState",
-);
-export type LobbyState = SchemaType<typeof LobbyState>;
-
-// One pizza spot in the team's shared oven (KitchenRoom oven* messages, tickOvens). The pizza's
+// One pizza spot in a team's shared oven (TeamState.ovens; teams.ts oven* messages, tickOvens). The pizza's
 // look and quality travel with it, so whoever pulls or takes it out can rebuild it.
 //   idle -> load (peel in, OVEN_LOAD_S) -> bake (`bake` s) -> done (pull it! after
 //   OVEN_OVERDONE_S it burns) -> unload (peel out, OVEN_UNLOAD_S) -> ready (on the shelf) -> idle
@@ -79,16 +72,27 @@ export const OvenSlot = schema(
 );
 export type OvenSlot = SchemaType<typeof OvenSlot>;
 
-// `kitchen` room: one team's private pizzeria.
-export const KitchenState = schema(
+// One team's kitchen run (LobbyState.teams), made when a pad starts (LobbyRoom.startTeam).
+export const TeamState = schema(
   {
-    players: t.map(PlayerState), // keyed by sessionId
+    size: t.uint8().default(1), // the team size picked on the pad (seats)
     ovens: t.array(OvenSlot), // the shared oven: one pizza spot per seat
-    size: t.uint8().default(1), // the team size picked on the pad (seats in this room)
-    // Team goal: pizzas sold by everyone in this kitchen (`sale`), goal = TEAM_GOAL_PER_SEAT x size.
+    // Team goal: pizzas sold by everyone on the team (`sale`), goal = TEAM_GOAL_PER_SEAT x size.
     goalDone: t.uint16().default(0),
     goalCount: t.uint16().default(0),
   },
-  "KitchenState",
+  "TeamState",
 );
-export type KitchenState = SchemaType<typeof KitchenState>;
+export type TeamState = SchemaType<typeof TeamState>;
+
+// The `lobby` room: everyone on the night street, the team pads, and every team cooking in its
+// kitchen (players stay in this one room; see PlayerState.team).
+export const LobbyState = schema(
+  {
+    players: t.map(PlayerState), // keyed by sessionId
+    pads: t.array(PadState),
+    teams: t.map(TeamState), // keyed by team id
+  },
+  "LobbyState",
+);
+export type LobbyState = SchemaType<typeof LobbyState>;
