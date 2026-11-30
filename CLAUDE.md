@@ -1,15 +1,40 @@
-# Bowling Roll — BACKEND (game server)
+# Cook Pizzas — BACKEND (game server)
 
-Frontend (3D client) lives at `../Bowling-roll`. Colyseus + Mongo, ported from `C:\ThreeJS\Kayak-and-surf\Kayak-and-surf -backend`.
+Frontend (3D client): `../Cook-Pizzas` (its `src/net/`). Colyseus 0.18, no database (the kitchen
+saves in the browser's localStorage; nothing is persisted here).
 
-- `npm start` (tsx watch, port 2567), `npm run build` (tsc -> `build/`), `npm test` (mocha + `@colyseus/testing`, Mongo faked via `__setPlayersForTest`; tests share one booted server, `test/server.ts`). Node >= 22.
-- One room, `world` (`src/rooms/WorldRoom.ts`, client calls `joinOrCreate("world", { userId, username, pfp })`). Client-authoritative: the server only bounds/sanitises saves (`src/sanitize.ts`). `src/db.ts` degrades to "no persistence" when `MONGODB_URI` is unset/unreachable; guests (`guest-` ids) are never saved. `/health` for Legion; `/monitor` and the playground are dev-only.
-- The client keeps NO progress in the browser: this server's Mongo doc is the player's only save. A guest's (or a serverless session's) progress lasts the page only.
-- Messages client -> server: `saveProgress` (the whole snapshot, debounced client-side), `identify` (`{ userId, username, pfp }` after a sign-in/out mid-session), `race` (`{ racing, distance }`, a few times a second while racing; distance clamped 0..`DISTANCE_MAX`, 0 when not racing). Server -> client (private): `progress` (the saved doc, sanitized), `noProgress` (new account, guest, or no database: the client keeps its fresh state and saves it), `serverError` (the save could not be read: saving stays off so it is never overwritten). Saves are ignored until the session's load has answered (`loaded`). A second live session on the same account is evicted. Roster (`PlayerState`): `username`, `signedIn`, `pfp` (Bloxity profile picture URL, http(s) only, max `PFP_MAX_LEN`, "" = none), `racing`, `distance` (studs this race): every client draws the other racers' heads on its distance bar and 1st/2nd/3rd podium from it (`test/Roster.test.ts`).
-- Saved progress shape (`PlayerDoc`, client `src/net.js` `progress()` + each window's `snapshot()`): `trophies` (Wins), `gems`, `energy` (lightning), `rebirths`, `autoRebirth`, `bestDistance` (studs, `$max` so it never drops), `playtime`, owned/equipped pairs `boats`/`boat`, `engines`/`engine`, `partners`/`partner`, `trails`/`trail` ("" = none equipped; the equipped id must be owned), `pets[] { kind, tier, equipped, locked }` (equipped capped at `petSlots`), `petSlots`, `petStorage`, `eggsSeen[]` (pet kinds ever hatched), Online Gifts `giftTime` (s), `giftsClaimed[]` (GIFTS.list indexes), `potions { id: n }`, `lastSeen`, `world` (the client WORLDS id the player was in, "" = the start world) and `worldsUnlocked[]` (worlds whose portal requirement was met once).
-- Spin wheel (`src/spin.ts`, constants `SPIN_*`): server-authoritative, unlike the rest of the save. Each session's `{ spins, nextAt }` lives in `spinStates` (read from the doc's `spins`/`spinAt` on load; a new player gets `SPIN_START`), one free spin accrues every `SPIN_EVERY_MS` of real time up to `SPIN_CAP` (the clock waits while capped). After the load the server sends `spins` { spins, nextAt, serverTime }; `spin` spends one, rolls a `SPIN_WEDGES` id by weight and answers `spinResult` { ok, id, spins, nextAt, serverTime } (or { ok: false, reason: "loading" | "none" }), then writes `spins`/`spinAt` itself. `saveProgress` never carries them (not in sanitize.ts). Guests / no-DB sessions keep theirs in memory for the connection. The client grants the prize (its `SPIN.wedges` by id).
-- Daily Reward (`src/daily.ts`, `DAILY_DAYS` = the client's `DAILY.days.length`): server-authoritative on the server's UTC clock. Doc fields `dailyDay` (days unlocked this cycle), `dailyLast` (UTC day index of the last unlock), `dailyClaimed[]` (0-based days), written only by the server (`saveDaily`), never by `saveProgress`. On load (`loadProgress`) the state goes into `dailies` per session, today unlocks (`rollDaily`: +1 day per new UTC day, capped; all claimed -> back to day 1) and the client gets `daily` { unlocked, claimed, nextAt, serverTime }. `claimDaily` { day } answers `dailyResult` { ok, day, reason?: "loading" | "locked" | "save", ...view } (ok only once stored); `dailyRefresh` re-rolls after midnight and answers `daily`. Guests / no-DB sessions keep theirs in memory for the connection. Tests: `test/Daily.test.ts` (shared fake Mongo in `test/fakePlayers.ts`).
-- Leaderboards (`src/leaderboard.ts`, `test/Leaderboard.test.ts`): the client plaza's four boards. Top `LEADERBOARD_SIZE` saved players by each of `LEADERBOARD_STATS` (`rebirths`, `trophies` = Wins, `energy` = Power, `playtime`), read with find/sort/limit into one process-wide cache refreshed at most every `LEADERBOARD_EVERY_MS`; each player's own rank = countDocuments(stat > theirs) + 1 (null for guests / no score). Server -> client `leaderboard` { boards: { stat: [{ name, value }] }, ranks: { stat: n | null } }, sent after each load and to everyone every `LEADERBOARD_EVERY_MS` (room clock). `connectDb` creates a descending index per stat. The test fake supports just that find/countDocuments shape.
-- Presence (`src/presence.ts`, `test/Presence.test.ts`): what the others draw in the world, relayed through the roster as sent, only bounded. Roster fields `x`/`y`/`z` (feet, TRACK coordinates: z minus the sender's race scroll), `yaw` (wrapped to -PI..PI), `speed` (m/s), `boat`/`engine`/`trail`/`partner` (catalog ids matching `ID_PATTERN`, "" = none), `pets` ("kind:tier,...", at most `PRESENCE_PETS_MAX`), `avatar` (Bloxity look JSON, at most `AVATAR_MAX_LEN`, never parsed). Messages `pose` { x, y, z, yaw, speed } (~10/s, bounds `POSE_BOUNDS`), `loadout` { boat, engine, trail, partner, pets: [{ kind, tier }], world } (roster `world`: clients only draw players in their own world), `setAvatar` { avatar }; the join options may carry `pose`, `loadout` and `avatar` too.
-- `src/constants.ts` bounds must cover the client's `src/config.js` (catalog ids match `ID_PATTERN`, incl. engine `ladder-N`; currency up to ~3.6e28). A contract change goes in both projects.
-- CI/CD: `.github/workflows/deploy.yml` tests on PRs and pushes to `main`/`dev`; pushes also build+push a GHCR image and deploy to Bloxity Legion (`main` = prod, `dev` = dev), sending `roomSize` = `ROOM_MAX_CLIENTS` read from `src/constants.ts` (keep it 2-100 for party play; no `seatCap`: the matchmaker sizes pods). Needs repo var/secret `LEGION_GAME_ID` (= `bowling-roll`) and secret `LEGION_DEPLOY_TOKEN`.
+- `npm start` (tsx watch, port 2567), `npm run build` (tsc -> `build/`), `npm test` (mocha +
+  `@colyseus/testing`, one shared booted server in `test/server.ts`; the Bloxity API is faked with
+  `setVerifierForTest`). Node >= 22. `/health` for Bloxity hosting; `/monitor` + playground dev-only.
+- One room, `pizzeria` (`src/rooms/PizzeriaRoom.ts`, state `src/rooms/schema/PizzeriaState.ts`),
+  **max 4 players** (`ROOM_MAX_CLIENTS` in `src/constants.ts`). The client joins through the Bloxity
+  matchmaker: `Legion.SDK.net.resolveEndpoint("cook-pizzas")` -> `new Client(endpoint).joinOrCreate("pizzeria", { token, name, pfp, title, avatar, pose })`.
+- Identity (`src/auth.ts`): the join `token` (Legion.SDK.auth.getToken()) is verified with
+  `POST {BLOXITY_API_URL}/v1/auth/game-token/verify` `{ gameSlug }`. Only the API's `user._id` /
+  name / pfp are used; no token, a 401 or an unreachable API = guest (`userId` ""). A client-sent id
+  is never trusted. `identify` re-verifies after a sign-in / sign-out mid-session.
+- Roster `PlayerState` (what every client draws, `src/net/remotePlayers.js`): `userId`, `name`,
+  `signedIn`, `pfp`, `title` (role over the name tag), `avatar` (Bloxity look JSON
+  `{ equipped, proportions, outfitKey }`, opaque, max `AVATAR_MAX_LEN`), `zone` ("lobby" | "kitchen":
+  clients only draw players in their own zone), `x y z yaw speed vy grounded` (bounded by
+  `POSE_BOUNDS`), `hold` ("" | "item" | "carry" | "gun"), `pad`, `team`.
+  Messages: `pose` (~10/s, only when changed), `avatar` { avatar }, `title` { title }, `identify`.
+- Lobby team pads (`PadState` x `PAD_COUNT` = 3, the client's LOBBY.pads 0..2; pad 3 is the solo
+  PLAY pad, client-only). Phases `idle -> picking -> queue -> starting -> idle`:
+  `padEnter` { pad } on an idle pad makes you the owner (`picking`, `PAD_PICK_SECONDS`, then the pad
+  frees with `padRefused` reason "timeout"); the owner's `padSize` { size 1..4 } starts at once when
+  the team is already that big (size 1 = solo), else `queue` (`PAD_QUEUE_SECONDS`; others may
+  `padEnter`; full or out of time -> start). Start sends `start` { pad, team, members } to every
+  member (they enter the kitchen together) and shows `starting` for `PAD_START_SECONDS`.
+  `padFriends` { on, friends: [userId] } (owner; the client's SDK friend list) keeps non-friends out.
+  `padLeave` (or walking into the kitchen) leaves; an owner leaving hands the pad to the next member
+  (friends-only switches off). Refusals: `padRefused` { pad, reason: "busy" | "full" | "friends" |
+  "kitchen" | "timeout" }. Tests: `test/Pizzeria.test.ts`.
+- Dropped connections keep the seat `RECONNECT_SECONDS` (Colyseus auto-reconnect on the client).
+- `src/constants.ts` must match the client's `NET` in `src/config.js` (room name, max players,
+  pad count / sizes). A contract change goes in both projects.
+- CI/CD: `.github/workflows/deploy.yml` tests on PRs and pushes to `main`/`dev`; pushes also build +
+  push a GHCR image and deploy to Bloxity hosting (`main` = prod, `dev` = dev), sending
+  `roomSize` and `seatCap` = `ROOM_MAX_CLIENTS` (4) read from `src/constants.ts`. Needs repo
+  var/secret `LEGION_GAME_ID` (= `cook-pizzas`) and secret `LEGION_DEPLOY_TOKEN`. After the first
+  push, make the GHCR package public.
