@@ -1,88 +1,79 @@
-import { Room, Client, CloseCode } from "colyseus";
-import { PizzeriaState, PlayerState, PadState } from "./schema/PizzeriaState.js";
+import { Room, Client, CloseCode, matchMaker } from "colyseus";
+import { LobbyState, PadState } from "./schema/PizzeriaState.js";
 import {
-  AVATAR_MAX_LEN,
   FRIENDS_MAX,
-  ID_PATTERN,
-  NAME_MAX,
+  LOBBY_MAX_CLIENTS,
   PAD_COUNT,
   PAD_PICK_SECONDS,
   PAD_QUEUE_SECONDS,
   PAD_START_SECONDS,
-  PFP_MAX_LEN,
-  POSE_BOUNDS,
   RECONNECT_SECONDS,
-  ROOM_MAX_CLIENTS,
   TEAM_SIZE_MAX,
-  TITLE_MAX,
   USER_ID_MAX,
-  ZONES,
 } from "../constants.js";
-import { verifyToken } from "../auth.js";
-
-const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
-const pfpOf = (v: unknown) => (typeof v === "string" && v.length <= PFP_MAX_LEN && /^https?:\/\//i.test(v) ? v : "");
-
-interface JoinOptions {
-  token?: unknown; // Legion.SDK.auth.getToken(): the only way to be signed in
-  name?: unknown; // guest display name (Bloxity guest identity, "Comet42")
-  pfp?: unknown; // guest profile picture
-  title?: unknown;
-  avatar?: unknown;
-  pose?: unknown;
-}
+import { applyAvatar, applyHat, applyPose, applyTitle, makePlayer, type JoinOptions } from "../players.js";
+import { SaveKeeper } from "../saves.js";
+import { makeTickets } from "./KitchenRoom.js";
 
 /**
- * The Cook Pizzas room: up to ROOM_MAX_CLIENTS (4) players share the lobby and the kitchen.
- * Clients join through the Bloxity matchmaker with joinOrCreate("pizzeria", { token, ... }).
- * Movement and looks are relayed (bounded, client-authoritative, purely cosmetic); identity is
- * verified with the Bloxity API (auth.ts); the lobby team pads are run here so every player
- * sees the same queue and the team enters the kitchen together (`start`).
+ * The shared lobby (night street): up to LOBBY_MAX_CLIENTS players, joined through the Bloxity
+ * matchmaker with joinOrCreate("lobby", { token, ... }). Everyone sees everyone; the team pads
+ * run here. When a team starts (full, or the queue clock ran out) this room creates the team's
+ * private `kitchen` room sized to the team and sends each member `start` { pad, roomId, ticket,
+ * size, members }; the client joins that room by id and leaves the lobby.
  */
-export class PizzeriaRoom extends Room<{ state: PizzeriaState }> {
-  state = new PizzeriaState();
-  maxClients = ROOM_MAX_CLIENTS;
+export class LobbyRoom extends Room<{ state: LobbyState }> {
+  state = new LobbyState();
+  maxClients = LOBBY_MAX_CLIENTS;
 
   // Per pad: when the current phase ends (room clock ms), and the owner's friend ids
   // (friends-only pads). Not synced: friend lists are private.
   private endsAt: number[] = [];
   private friends: Set<string>[] = [];
 
+  // Server saves (saves.ts): loaded on every join, written on `saveProgress`.
+  private saves = new SaveKeeper(this, "LobbyRoom");
+
   messages = {
-    // ~10/s: { x, y, z, yaw, speed, vy, grounded, zone, hold }.
+    ready: (client: Client) => this.saves.onReady(client),
+    saveProgress: (client: Client, msg: { save?: unknown }) => this.saves.onSave(client, msg),
     pose: (client: Client, msg: unknown) => {
       const p = this.state.players.get(client.sessionId);
-      if (p) this.applyPose(client.sessionId, p, msg);
+      if (p) applyPose(p, msg);
     },
-    // { avatar }: the Bloxity look JSON (opaque, length-capped), resent on every customizer change.
     avatar: (client: Client, msg: { avatar?: unknown }) => {
       const p = this.state.players.get(client.sessionId);
-      const a = msg?.avatar;
-      if (p && typeof a === "string" && a.length <= AVATAR_MAX_LEN) p.avatar = a;
+      if (p) applyAvatar(p, msg?.avatar);
     },
-    // { title }: the role shown over the name tag.
     title: (client: Client, msg: { title?: unknown }) => {
       const p = this.state.players.get(client.sessionId);
-      if (p) p.title = str(msg?.title, TITLE_MAX);
+      if (p) applyTitle(p, msg?.title);
+    },
+    hat: (client: Client, msg: { hat?: unknown }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (p) applyHat(p, msg?.hat);
     },
     // A sign-in / sign-out after joining: { token, name, pfp }. Re-verified like a join.
     identify: (client: Client, msg: JoinOptions) => {
       const p = this.state.players.get(client.sessionId);
-      if (p) void this.identify(client.sessionId, p, msg);
+      if (p) void this.saves.identifyAndLoad(client.sessionId, p, msg);
     },
 
-    // --- Lobby team pads ---
+    // --- Team pads ---
     // Stepped onto pad `pad` (0..PAD_COUNT-1). Answers `padRefused` { pad, reason } when the
-    // player cannot join it ("full" | "friends" | "busy" | "kitchen").
+    // player cannot join it ("full" | "friends" | "busy").
     padEnter: (client: Client, msg: { pad?: unknown }) => this.padEnter(client, msg?.pad),
-    // Stepped off / pressed Leave.
     padLeave: (client: Client) => this.leavePad(client.sessionId),
     // Owner only: { size } 1..TEAM_SIZE_MAX.
     padSize: (client: Client, msg: { size?: unknown }) => this.padSize(client.sessionId, msg?.size),
     // Owner only: { on, friends: [userId] } (the owner's Bloxity friends, client-side SDK list).
     padFriends: (client: Client, msg: { on?: unknown; friends?: unknown }) => this.padFriends(client.sessionId, msg),
+    // The solo PLAY pad / button: a 1-seat kitchen of your own.
+    solo: (client: Client) => {
+      if (!this.state.players.has(client.sessionId)) return;
+      this.leavePad(client.sessionId);
+      void this.startTeam(-1, [client.sessionId]);
+    },
   };
 
   onCreate() {
@@ -95,19 +86,14 @@ export class PizzeriaRoom extends Room<{ state: PizzeriaState }> {
   }
 
   onJoin(client: Client, options?: JoinOptions) {
-    const p = new PlayerState();
-    p.name = str(options?.name, NAME_MAX) || "Guest";
-    p.pfp = pfpOf(options?.pfp);
-    p.title = str(options?.title, TITLE_MAX);
-    if (typeof options?.avatar === "string" && options.avatar.length <= AVATAR_MAX_LEN) p.avatar = options.avatar;
-    this.applyPose(client.sessionId, p, options?.pose);
+    const p = makePlayer(options);
     this.state.players.set(client.sessionId, p);
-    // The player is drawn at once as a guest; the verified identity lands when the API answers.
-    void this.identify(client.sessionId, p, options ?? {});
+    // Drawn at once as a guest; the verified identity lands when the API answers.
+    void this.saves.identifyAndLoad(client.sessionId, p, options ?? {});
   }
 
-  // A deliberate leave drops the player at once; a dropped connection keeps the seat for
-  // RECONNECT_SECONDS (the client reconnects with room.reconnectionToken).
+  // Leaving for a kitchen is a deliberate leave (dropped at once); a dropped connection keeps the
+  // seat for RECONNECT_SECONDS.
   async onLeave(client: Client, code?: number) {
     this.leavePad(client.sessionId);
     if (code !== CloseCode.CONSENTED) {
@@ -119,42 +105,7 @@ export class PizzeriaRoom extends Room<{ state: PizzeriaState }> {
       }
     }
     this.state.players.delete(client.sessionId);
-  }
-
-  private async identify(sessionId: string, p: PlayerState, opts: JoinOptions) {
-    const user = await verifyToken(opts?.token);
-    if (this.state.players.get(sessionId) !== p) return; // left meanwhile
-    if (user) {
-      p.userId = user.id.slice(0, USER_ID_MAX);
-      p.signedIn = true;
-      p.name = (user.displayName || user.username || "Player").slice(0, NAME_MAX);
-      p.pfp = pfpOf(user.pfp) || p.pfp;
-    } else {
-      p.userId = "";
-      p.signedIn = false;
-      const name = str(opts?.name, NAME_MAX);
-      if (name) p.name = name;
-      const pfp = pfpOf(opts?.pfp);
-      if (pfp) p.pfp = pfp;
-    }
-  }
-
-  private applyPose(sessionId: string, p: PlayerState, msg: unknown) {
-    if (!msg || typeof msg !== "object") return;
-    const m = msg as Record<string, unknown>;
-    const b = POSE_BOUNDS;
-    if (finite(m.x)) p.x = clamp(m.x, -b.xz, b.xz);
-    if (finite(m.y)) p.y = clamp(m.y, b.yMin, b.yMax);
-    if (finite(m.z)) p.z = clamp(m.z, -b.xz, b.xz);
-    if (finite(m.yaw)) p.yaw = Math.atan2(Math.sin(m.yaw), Math.cos(m.yaw));
-    if (finite(m.speed)) p.speed = clamp(m.speed, 0, b.speed);
-    if (finite(m.vy)) p.vy = clamp(m.vy, -b.vy, b.vy);
-    if (typeof m.grounded === "boolean") p.grounded = m.grounded;
-    if (typeof m.hold === "string" && ID_PATTERN.test(m.hold)) p.hold = m.hold;
-    if (typeof m.zone === "string" && (ZONES as readonly string[]).includes(m.zone) && m.zone !== p.zone) {
-      p.zone = m.zone;
-      if (m.zone !== "lobby") this.leavePad(sessionId); // a team member who walked into the kitchen alone
-    }
+    this.saves.forget(client.sessionId);
   }
 
   // --- Pads ---------------------------------------------------------------------------------
@@ -184,10 +135,8 @@ export class PizzeriaRoom extends Room<{ state: PizzeriaState }> {
     const sid = client.sessionId;
     const p = this.state.players.get(sid);
     const i = Number.isInteger(raw) ? (raw as number) : -1;
-    if (!p || i < 0 || i >= PAD_COUNT) return;
-    if (p.pad === i) return;
+    if (!p || i < 0 || i >= PAD_COUNT || p.pad === i) return;
     const refuse = (reason: string) => client.send("padRefused", { pad: i, reason });
-    if (p.zone !== "lobby") return refuse("kitchen");
     const pad = this.state.pads[i];
     if (pad.phase === "starting" || pad.phase === "picking") return refuse("busy");
     if (pad.phase === "queue") {
@@ -245,18 +194,28 @@ export class PizzeriaRoom extends Room<{ state: PizzeriaState }> {
     }
   }
 
-  // Sends the team in: every member gets `start` { pad, team, members } and enters the kitchen.
   private startPad(i: number) {
     const pad = this.state.pads[i];
-    const team = `${this.roomId}-${i}-${Math.floor(this.clock.currentTime)}`;
+    // A team that ran out of time goes with who's in: the kitchen has exactly one seat per member.
     const members = [...pad.members];
-    for (const sid of members) {
-      const p = this.state.players.get(sid);
-      if (p) p.team = team;
-      const c = this.clients.find((c) => c.sessionId === sid);
-      c?.send("start", { pad: i, team, members });
-    }
     this.setPhase(i, "starting", PAD_START_SECONDS);
+    void this.startTeam(i, members);
+  }
+
+  // Creates the team's private kitchen (on this server, so the clients reach it through the
+  // endpoint they already use) and sends each member their ticket. `pad` -1 = solo.
+  private async startTeam(pad: number, members: string[]) {
+    const tickets = makeTickets(members.length);
+    try {
+      const room = await matchMaker.createRoom("kitchen", { size: members.length, tickets });
+      members.forEach((sid, k) => {
+        const c = this.clients.find((c) => c.sessionId === sid);
+        c?.send("start", { pad, roomId: room.roomId, ticket: tickets[k], size: members.length, members });
+      });
+    } catch (err) {
+      console.warn("[lobby] could not create a kitchen", err);
+      for (const sid of members) this.clients.find((c) => c.sessionId === sid)?.send("startFailed", { pad });
+    }
   }
 
   private tickPads() {
@@ -269,8 +228,7 @@ export class PizzeriaRoom extends Room<{ state: PizzeriaState }> {
       if (now < this.endsAt[i]) continue;
       if (pad.phase === "picking") {
         // The owner never picked: free the pad (their client shows why).
-        const c = this.clients.find((c) => c.sessionId === pad.owner);
-        c?.send("padRefused", { pad: i, reason: "timeout" });
+        this.clients.find((c) => c.sessionId === pad.owner)?.send("padRefused", { pad: i, reason: "timeout" });
         this.resetPad(i);
       } else if (pad.phase === "queue") this.startPad(i); // go with whoever is in
       else if (pad.phase === "starting") this.resetPad(i);

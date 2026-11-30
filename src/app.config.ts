@@ -1,16 +1,20 @@
 import cors from "cors";
 import { defineServer, defineRoom, monitor, playground, WebSocketTransport } from "colyseus";
 
-import { PizzeriaRoom } from "./rooms/PizzeriaRoom.js";
+import { LobbyRoom } from "./rooms/LobbyRoom.js";
+import { KitchenRoom } from "./rooms/KitchenRoom.js";
 import { MAX_PAYLOAD_BYTES } from "./constants.js";
 
 const server = defineServer({
   transport: new WebSocketTransport({ maxPayload: MAX_PAYLOAD_BYTES }),
 
   rooms: {
-    // The client calls joinOrCreate("pizzeria", { token, name, pfp, title, avatar, pose }).
-    // 4 players per room (ROOM_MAX_CLIENTS); full rooms spill into a fresh one.
-    pizzeria: defineRoom(PizzeriaRoom),
+    // The shared lobby: joinOrCreate("lobby", { token, name, pfp, title, avatar, pose }).
+    // LOBBY_MAX_CLIENTS per room; full lobbies spill into a fresh one.
+    lobby: defineRoom(LobbyRoom),
+    // One private room per team (1..4 seats), created by the lobby when a pad starts; joined
+    // with joinById(roomId, { ticket, ... }).
+    kitchen: defineRoom(KitchenRoom),
   },
 
   express: (app) => {

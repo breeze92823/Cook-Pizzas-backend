@@ -1,7 +1,8 @@
 import { schema, t, type SchemaType } from "@colyseus/schema";
 
-// One player in the room: who they are (verified on the server), how they look (Bloxity avatar)
-// and where they are, so every client draws the others (client src/net/remotePlayers.js).
+// One player in a room (lobby or kitchen): who they are (verified on the server), how they look
+// (Bloxity avatar) and where they are, so every client draws the others
+// (client src/net/remotePlayers.js).
 export const PlayerState = schema(
   {
     userId: t.string().default(""), // verified Bloxity account id, "" = guest (friends-only pads, chat bubbles)
@@ -10,7 +11,6 @@ export const PlayerState = schema(
     pfp: t.string().default(""), // http(s) profile picture URL, "" = none
     title: t.string().default(""), // the role over the name tag ("CHEF", ...)
     avatar: t.string().default(""), // Bloxity look JSON { equipped, proportions, outfitKey }, "" = default
-    zone: t.string().default("lobby"), // "lobby" | "kitchen": clients only draw players in their own zone
     x: t.float32().default(0), // feet position, metres
     y: t.float32().default(0),
     z: t.float32().default(0),
@@ -18,9 +18,9 @@ export const PlayerState = schema(
     speed: t.float32().default(0), // horizontal m/s (walk / run cycle)
     vy: t.float32().default(0), // vertical m/s (jump / fall pose)
     grounded: t.boolean().default(true),
-    hold: t.string().default(""), // what the hands carry ("" = nothing; "dough", "pizza", "gun", ...)
-    pad: t.int8().default(-1), // the lobby pad the player stands in (team), -1 = none
-    team: t.string().default(""), // the team they last entered the kitchen with
+    hold: t.string().default(""), // what the hands carry ("" = nothing; "item", "carry", "gun", "high5")
+    hat: t.string().default(""), // cosmetic hat id ("" = none; client COSMETICS.hat)
+    pad: t.int8().default(-1), // lobby only: the team pad the player stands in, -1 = none
   },
   "PlayerState",
 );
@@ -41,11 +41,25 @@ export const PadState = schema(
 );
 export type PadState = SchemaType<typeof PadState>;
 
-export const PizzeriaState = schema(
+// `lobby` room: everyone on the night street + the team pads.
+export const LobbyState = schema(
   {
     players: t.map(PlayerState), // keyed by sessionId
     pads: t.array(PadState),
   },
-  "PizzeriaState",
+  "LobbyState",
 );
-export type PizzeriaState = SchemaType<typeof PizzeriaState>;
+export type LobbyState = SchemaType<typeof LobbyState>;
+
+// `kitchen` room: one team's private pizzeria.
+export const KitchenState = schema(
+  {
+    players: t.map(PlayerState), // keyed by sessionId
+    size: t.uint8().default(1), // the team size picked on the pad (seats in this room)
+    // Team goal: pizzas sold by everyone in this kitchen (`sale`), goal = TEAM_GOAL_PER_SEAT x size.
+    goalDone: t.uint16().default(0),
+    goalCount: t.uint16().default(0),
+  },
+  "KitchenState",
+);
+export type KitchenState = SchemaType<typeof KitchenState>;

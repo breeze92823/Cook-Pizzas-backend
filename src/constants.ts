@@ -1,9 +1,21 @@
 // Cook Pizzas server tunables. Keep the contract values in step with the client's src/config.js
 // (NET) by hand.
 
-// Players per room, the local player included. The deploy workflow sends this as `roomSize`
-// (Bloxity matchmaker: 2..100), so every room the matchmaker opens holds at most 4.
-export const ROOM_MAX_CLIENTS = 4;
+// Two kinds of room:
+// - `lobby`: the shared night street. The deploy workflow sends ROOM_MAX_CLIENTS as `roomSize`
+//   (Bloxity matchmaker: 2..100), so the matchmaker fills lobbies of this size and opens another
+//   when one is full. Players form teams on the pads here.
+// - `kitchen`: one PRIVATE room per team, created by the lobby when a pad starts, sized to the team
+//   (1..TEAM_SIZE_MAX). Only that team can join it (one ticket per member).
+export const ROOM_MAX_CLIENTS = 20; // lobby size (keep the name: deploy.yml reads it)
+export const LOBBY_MAX_CLIENTS = ROOM_MAX_CLIENTS;
+export const TEAM_SIZE_MAX = 4; // players per kitchen, the local player included
+// A kitchen nobody reaches within this time closes (the team's clients failed to join).
+export const KITCHEN_JOIN_SECONDS = 30;
+// Team goal in a kitchen: this many pizzas per seat, counted from every member's `sale`; a member
+// may count at most one sale per SALE_MIN_MS (a pizza takes far longer than that).
+export const TEAM_GOAL_PER_SEAT = 12;
+export const SALE_MIN_MS = 2000;
 
 // The id the game is registered under on bloxity.io (client GAME_SLUG), for token verification.
 export const GAME_SLUG = process.env.BLOXITY_GAME_SLUG || process.env.BLOXITY_GAME_ID || "cook-pizzas";
@@ -26,18 +38,14 @@ export const MAX_PAYLOAD_BYTES = 32 * 1024;
 // How long a dropped connection (WiFi blip, backgrounded tab) may come back to the same seat.
 export const RECONNECT_SECONDS = 20;
 
-// Where a player is: the night lobby or inside the pizzeria (KITCHEN, far from the lobby).
-export const ZONES = ["lobby", "kitchen"] as const;
-export type Zone = (typeof ZONES)[number];
 // |x|, |z| up to `xz` m (the kitchen sits at x 400), y between yMin and yMax; speed in m/s.
 export const POSE_BOUNDS = { xz: 2000, yMin: -200, yMax: 500, speed: 200, vy: 200 };
 
-// Lobby team pads (client LOBBY.pads: the first PAD_COUNT are team pads, the last one is the solo
-// PLAY pad, which never talks to the server). A player stepping on an empty pad owns it and picks
-// a team size; the others in the room step on to join; when the team is full, or the queue clock
-// runs out, the whole team enters the kitchen together.
+// Lobby team pads (client LOBBY.pads: the first PAD_COUNT are team pads; the last one is the solo
+// PLAY pad, which sends `solo`). A player stepping on an empty pad owns it and picks a team size;
+// others in the lobby step on to join; when the team is full, or the queue clock runs out, the
+// lobby creates the team's private kitchen room and hands each member a ticket to it.
 export const PAD_COUNT = 3;
-export const TEAM_SIZE_MAX = ROOM_MAX_CLIENTS;
 export const PAD_PICK_SECONDS = 20; // the owner has this long to pick a size, else the pad frees
 export const PAD_QUEUE_SECONDS = 20; // after picking: wait this long for the team to fill
 export const PAD_START_SECONDS = 2; // "Starting!" before the pad is free again

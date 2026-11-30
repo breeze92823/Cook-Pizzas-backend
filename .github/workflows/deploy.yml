@@ -81,10 +81,10 @@ jobs:
           push: true
           tags: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ env.GAME_ID }}-server:${{ steps.channel.outputs.channel }}-${{ github.sha }}
 
-      # Room size = players per room = PizzeriaRoom's maxClients (ROOM_MAX_CLIENTS in src/constants.ts, 4).
+      # Room size = the LOBBY room's maxClients (ROOM_MAX_CLIENTS in src/constants.ts, 20): the room the
+      # matchmaker fills. Team kitchens (1-4 seats) are private rooms the lobby creates on the same pod.
       # Sent as `roomSize` (docs.bloxity.io #net) and as `seatCap` (hosting.bloxity.io/docs calls the
       # room player cap seatCap, equal to the Colyseus room maxClients).
-      # Max 4 players per room: the matchmaker opens a new room once one is full.
       - name: Deploy to Legion
         run: |
           ROOM_SIZE=$(grep -oP 'ROOM_MAX_CLIENTS\s*=\s*\K\d+' src/constants.ts)
