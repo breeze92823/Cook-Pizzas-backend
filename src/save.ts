@@ -46,6 +46,7 @@ export function sanitizeProfile(raw: unknown, now = Date.now()) {
     streakBest: int(p.streakBest, 7),
     lastSeen: stamp(p.lastSeen, now),
     earnRate: num(p.earnRate, SAVE_LIMITS.cash),
+    outfitOn: p.outfitOn !== false, // wear the class outfit (default on)
   };
 }
 
@@ -74,6 +75,8 @@ export function sanitizeKitchen(raw: unknown) {
     day: int(k.day, SAVE_LIMITS.day, 1),
     minutes: num(k.minutes, 24 * 60, 0),
     dough: int(k.dough, SAVE_LIMITS.count),
+    bag: int(k.bag, 100),
+    bagGold: int(k.bagGold, 100),
     sold: int(k.sold, SAVE_LIMITS.count),
     today: int(k.today, SAVE_LIMITS.count),
     todayEarn: int(k.todayEarn, SAVE_LIMITS.cash),
@@ -85,6 +88,7 @@ export function sanitizeKitchen(raw: unknown) {
     anomalyTut: bool(k.anomalyTut),
     revives: int(k.revives, 100000),
     revivePass: bool(k.revivePass),
+    bossFreed: bool(k.bossFreed),
     rating: num(k.rating, 5, 1) || 3,
     recipeSel: str(k.recipeSel, 16, SLUG),
     tut: str(k.tut, 8, /^(|buy|done)$/),

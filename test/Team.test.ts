@@ -41,6 +41,25 @@ describe("team goal, hats, progression save fields", () => {
     await b.leave();
   });
 
+  it("counts intro skip votes once per member and tells everyone", async () => {
+    const tickets = makeTickets(2);
+    const kitchen: Any = await colyseus.createRoom("kitchen", { size: 2, tickets });
+    const a = await colyseus.sdk.joinById(kitchen.roomId, { ticket: tickets[0], name: "A" });
+    const b = await colyseus.sdk.joinById(kitchen.roomId, { ticket: tickets[1], name: "B" });
+    const seen: Any[] = [];
+    a.onMessage("introSkip", (m) => seen.push(m));
+    b.onMessage("introSkip", () => {});
+    a.send("skipIntro");
+    a.send("skipIntro"); // same member again: still one vote
+    await sleep(80);
+    assert.deepStrictEqual(seen[seen.length - 1], { votes: 1, total: 2 });
+    b.send("skipIntro");
+    await sleep(80);
+    assert.deepStrictEqual(seen[seen.length - 1], { votes: 2, total: 2 });
+    await a.leave();
+    await b.leave();
+  });
+
   it("relays a hat id (bounded) in both rooms", async () => {
     const lobby: Any = await colyseus.createRoom("lobby", {});
     const c = await colyseus.connectTo(lobby, { name: "H", hat: "chef" });

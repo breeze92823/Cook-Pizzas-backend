@@ -52,3 +52,18 @@ export const PAD_START_SECONDS = 2; // "Starting!" before the pad is free again
 // Friends-only pads: the owner's Bloxity friend ids (client SDK.social.getFriends()).
 export const FRIENDS_MAX = 500;
 export const USER_ID_MAX = 64;
+
+// Class spin (client CLASSES / CLASS_SPIN in src/config.js; keep the ids and odds in step by hand).
+// The lobby rolls it (`classSpin` { id, count } -> `classSpinResult` { id, rolls }): weights in
+// hundredths of a percent, summing to 10000. The Wins price is paid client-side (Wins, never gems).
+export const CLASS_ODDS: [string, number][] = [
+  ["Deliverer", 5045],
+  ["Chef", 3000],
+  ["Pizza Guy", 1500],
+  ["The Boss", 450],
+  ["Master Chef", 5],
+];
+export const CLASS_SPIN_COUNTS = [1, 3]; // single spin, or the x3 spin
+export const CLASS_SPIN_MIN_MS = 400; // at most one spin request per this long per player
+// Classes you buy with Wins (never spun): only their ids matter here (outfits).
+export const EXCLUSIVE_CLASSES = ["Gingerbread Man", "Penguin", "The Anomaly"];

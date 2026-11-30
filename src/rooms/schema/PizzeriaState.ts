@@ -20,6 +20,7 @@ export const PlayerState = schema(
     grounded: t.boolean().default(true),
     hold: t.string().default(""), // what the hands carry ("" = nothing; "item", "carry", "gun", "high5")
     hat: t.string().default(""), // cosmetic hat id ("" = none; client COSMETICS.hat)
+    outfit: t.string().default(""), // worn class outfit = class id ("" = none; client CLASSES)
     pad: t.int8().default(-1), // lobby only: the team pad the player stands in, -1 = none
   },
   "PlayerState",

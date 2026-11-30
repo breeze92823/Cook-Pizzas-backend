@@ -1,4 +1,4 @@
-import { AVATAR_MAX_LEN, ID_PATTERN, NAME_MAX, PFP_MAX_LEN, POSE_BOUNDS, TITLE_MAX, USER_ID_MAX } from "./constants.js";
+import { AVATAR_MAX_LEN, CLASS_ODDS, EXCLUSIVE_CLASSES, ID_PATTERN, NAME_MAX, PFP_MAX_LEN, POSE_BOUNDS, TITLE_MAX, USER_ID_MAX } from "./constants.js";
 import { verifyToken } from "./auth.js";
 import { PlayerState } from "./rooms/schema/PizzeriaState.js";
 
@@ -13,9 +13,11 @@ export interface JoinOptions {
   avatar?: unknown;
   pose?: unknown;
   hat?: unknown; // cosmetic hat id
+  outfit?: unknown; // worn class outfit (class id, "" = none)
   ticket?: unknown; // kitchen only: the seat the lobby handed this team member
 }
 
+const OUTFITS = new Set([...CLASS_ODDS.map(([id]) => id), ...EXCLUSIVE_CLASSES]);
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 export const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
@@ -29,12 +31,28 @@ export function makePlayer(options?: JoinOptions): PlayerState {
   applyAvatar(p, options?.avatar);
   applyPose(p, options?.pose);
   applyHat(p, options?.hat);
+  applyOutfit(p, options?.outfit);
   return p;
 }
 
 // `hat` { hat }: a short id slug ("" = none). Purely cosmetic.
 export function applyHat(p: PlayerState, h: unknown) {
   if (typeof h === "string" && h.length <= 16 && ID_PATTERN.test(h)) p.hat = h;
+}
+
+// `outfit` { outfit }: the worn class outfit, a known class id or "" (none). Purely cosmetic.
+export function applyOutfit(p: PlayerState, o: unknown) {
+  if (o === "" || (typeof o === "string" && OUTFITS.has(o))) p.outfit = o;
+}
+
+// One class roll from CLASS_ODDS (constants.ts). `rand` is injectable for tests.
+export function rollClass(rand: () => number = Math.random): string {
+  let r = Math.floor(rand() * 10000);
+  for (const [id, w] of CLASS_ODDS) {
+    if (r < w) return id;
+    r -= w;
+  }
+  return CLASS_ODDS[0][0];
 }
 
 // `isCurrent()` says whether `p` is still this session's player once the API has answered.

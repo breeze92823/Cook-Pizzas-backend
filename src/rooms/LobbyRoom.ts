@@ -10,8 +10,10 @@ import {
   RECONNECT_SECONDS,
   TEAM_SIZE_MAX,
   USER_ID_MAX,
+  CLASS_SPIN_COUNTS,
+  CLASS_SPIN_MIN_MS,
 } from "../constants.js";
-import { applyAvatar, applyHat, applyPose, applyTitle, makePlayer, type JoinOptions } from "../players.js";
+import { applyAvatar, applyOutfit, applyHat, applyPose, applyTitle, makePlayer, rollClass, type JoinOptions } from "../players.js";
 import { SaveKeeper } from "../saves.js";
 import { makeTickets } from "./KitchenRoom.js";
 
@@ -33,6 +35,7 @@ export class LobbyRoom extends Room<{ state: LobbyState }> {
 
   // Server saves (saves.ts): loaded on every join, written on `saveProgress`.
   private saves = new SaveKeeper(this, "LobbyRoom");
+  private lastSpin = new Map<string, number>();
 
   messages = {
     ready: (client: Client) => this.saves.onReady(client),
@@ -53,10 +56,26 @@ export class LobbyRoom extends Room<{ state: LobbyState }> {
       const p = this.state.players.get(client.sessionId);
       if (p) applyHat(p, msg?.hat);
     },
+    outfit: (client: Client, msg: { outfit?: unknown }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (p) applyOutfit(p, msg?.outfit);
+    },
     // A sign-in / sign-out after joining: { token, name, pfp }. Re-verified like a join.
     identify: (client: Client, msg: JoinOptions) => {
       const p = this.state.players.get(client.sessionId);
       if (p) void this.saves.identifyAndLoad(client.sessionId, p, msg);
+    },
+
+    // Class spin (lobby Classes screen): { id, count 1 | 3 } -> `classSpinResult` { id, rolls }.
+    // The server rolls so the odds are the published ones; the client pays the Wins.
+    classSpin: (client: Client, msg: { id?: unknown; count?: unknown }) => {
+      const sid = client.sessionId;
+      const now = this.clock.currentTime;
+      if (!this.state.players.has(sid) || now - (this.lastSpin.get(sid) ?? -1e9) < CLASS_SPIN_MIN_MS) return;
+      const count = CLASS_SPIN_COUNTS.includes(msg?.count as number) ? (msg!.count as number) : 1;
+      const id = Number.isInteger(msg?.id) ? (msg!.id as number) : 0;
+      this.lastSpin.set(sid, now);
+      client.send("classSpinResult", { id, rolls: Array.from({ length: count }, () => rollClass()) });
     },
 
     // --- Team pads ---
@@ -106,6 +125,7 @@ export class LobbyRoom extends Room<{ state: LobbyState }> {
     }
     this.state.players.delete(client.sessionId);
     this.saves.forget(client.sessionId);
+    this.lastSpin.delete(client.sessionId);
   }
 
   // --- Pads ---------------------------------------------------------------------------------

@@ -40,8 +40,13 @@ no persistence, the client keeps its localStorage save).
 - Progression extras: `PlayerState.hat` (cosmetic hat id, join option `hat` + `hat { hat }` message in both
   rooms, `applyHat`). Kitchen team goal: `KitchenState.goalDone` / `goalCount` (= `TEAM_GOAL_PER_SEAT` x
   size); each member's `sale` counts once per `SALE_MIN_MS`; reaching it broadcasts `teamGoal { count }`
-  once. `save.ts` keeps the client's achievements / book / quests / cosmetics / counters / rating /
+  once. Intro cutscene SKIP: `skipIntro` (once per member) broadcasts `introSkip { votes, total }`; the client skips when votes >= total (a member leaving re-broadcasts). `save.ts` keeps the client's achievements / book / quests / cosmetics / counters / rating /
   tutorial / dayStats fields (bounded). Tests: `test/Team.test.ts`.
+- Classes: the lobby rolls class spins (`classSpin { id, count 1|3 }` -> `classSpinResult { id, rolls }`,
+  `rollClass` in `players.ts`, weights `CLASS_ODDS` in hundredths of a percent, one request per
+  `CLASS_SPIN_MIN_MS`); the client pays the Wins. `PlayerState.outfit` = the worn class outfit (join
+  option `outfit` + `outfit { outfit }` in both rooms, known ids only). `save.ts` keeps `outfitOn`.
+  Tests: `test/Classes.test.ts`.
 - Roster `PlayerState` (what every client draws, `src/net/remotePlayers.js`): `userId`, `name`,
   `signedIn`, `pfp`, `title` (role over the name tag), `avatar` (Bloxity look JSON
   `{ equipped, proportions, outfitKey }`, opaque, max `AVATAR_MAX_LEN`), `x y z yaw speed vy grounded`
@@ -60,6 +65,13 @@ no persistence, the client keeps its localStorage save).
   `padLeave` (or leaving the lobby room) leaves; an owner leaving hands the pad to the next member
   (friends-only switches off). Refusals: `padRefused` { pad, reason: "busy" | "full" | "friends" |
   "timeout" }. Tests: `test/Rooms.test.ts`.
+- Open Rooms (Bloxity game page list with Join buttons): `src/roomReporter.ts` `installRoomReporter()`
+  (called in `index.ts` after `listen`) posts every 2 s `POST {MATCHMAKER_REPORT_URL}/{BLOXITY_GAME_ID}/rooms`
+  (Bearer `BLOXITY_REPORT_TOKEN`) with `{ podName, players, rooms: [{ colyseusRoomId, name, clients,
+  maxClients, locked, private, started, metadata }] }` from `matchMaker.query({})`. All rooms are sent;
+  Bloxity never lists private ones (the team kitchens), so only lobbies show. Missing env = off, and the
+  pod log says which variable is missing (`[rooms] Open Rooms reporter off (not set: ...)`). Without it
+  the game page shows no rooms. Test: `test/RoomReporter.test.ts`.
 - Dropped connections keep the seat `RECONNECT_SECONDS` (Colyseus auto-reconnect on the client).
 - `src/constants.ts` must match the client's `NET` in `src/config.js` (room names, lobby size,
   team max, pad count / sizes). A contract change goes in both projects.

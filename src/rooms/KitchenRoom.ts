@@ -2,7 +2,7 @@ import { Room, Client, CloseCode, ServerError } from "colyseus";
 import { randomUUID } from "node:crypto";
 import { KitchenState } from "./schema/PizzeriaState.js";
 import { KITCHEN_JOIN_SECONDS, RECONNECT_SECONDS, SALE_MIN_MS, TEAM_GOAL_PER_SEAT, TEAM_SIZE_MAX } from "../constants.js";
-import { applyAvatar, applyHat, applyPose, applyTitle, makePlayer, type JoinOptions } from "../players.js";
+import { applyAvatar, applyOutfit, applyHat, applyPose, applyTitle, makePlayer, type JoinOptions } from "../players.js";
 import { SaveKeeper } from "../saves.js";
 
 export interface KitchenOptions {
@@ -59,6 +59,10 @@ export class KitchenRoom extends Room<{ state: KitchenState }> {
       const p = this.state.players.get(client.sessionId);
       if (p) applyHat(p, msg?.hat);
     },
+    outfit: (client: Client, msg: { outfit?: unknown }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (p) applyOutfit(p, msg?.outfit);
+    },
     // A member sold a pizza: counts toward the team goal (rate-limited). Reaching it sends
     // everyone `teamGoal` { count } once.
     sale: (client: Client) => {
@@ -69,8 +73,19 @@ export class KitchenRoom extends Room<{ state: KitchenState }> {
       this.state.goalDone++;
       if (this.state.goalDone >= this.state.goalCount) this.broadcast("teamGoal", { count: this.state.goalCount });
     },
+    // A member voted to skip the intro cutscene: everyone gets the count; the client skips once
+    // every chef in the room voted.
+    skipIntro: (client: Client) => {
+      if (!this.state.players.has(client.sessionId)) return;
+      this.introSkips.add(client.sessionId);
+      this.broadcastSkips();
+    },
   };
   private lastSale = new Map<string, number>();
+  private introSkips = new Set<string>();
+  private broadcastSkips() {
+    this.broadcast("introSkip", { votes: this.introSkips.size, total: this.state.players.size });
+  }
 
   async onCreate(options: KitchenOptions) {
     const size = Number.isInteger(options?.size) ? Math.min(TEAM_SIZE_MAX, Math.max(1, options.size as number)) : 1;
@@ -110,6 +125,7 @@ export class KitchenRoom extends Room<{ state: KitchenState }> {
     }
     this.state.players.delete(client.sessionId);
     this.saves.forget(client.sessionId);
+    if (this.introSkips.delete(client.sessionId) || this.introSkips.size) this.broadcastSkips();
     if (this.state.players.size === 0) void this.disconnect();
   }
 }
