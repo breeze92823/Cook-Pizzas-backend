@@ -26,10 +26,15 @@ no persistence, the client keeps its localStorage save).
     shared night street + the team pads. The client joins through the Bloxity matchmaker:
     `Legion.SDK.net.resolveEndpoint("cook-pizzas")` -> `new Client(endpoint).joinOrCreate("lobby", { token, name, pfp, title, avatar, pose })`.
   - `kitchen` (`src/rooms/KitchenRoom.ts`): one **private** room per team, `maxClients` = team size
-    (1..`TEAM_SIZE_MAX` = 4). The lobby creates it with `matchMaker.createRoom("kitchen", { size, tickets })`
-    (same process = same pod) and sends each member `start` { pad, roomId, ticket, size, members };
-    the client joins with `joinById(roomId, { ticket, ... })` through the Client it already has (same
-    matchmaker endpoint) and leaves the lobby. `onAuth` refuses a join without an unused ticket.
+    (1..`TEAM_SIZE_MAX` = 4). **Never create it with `matchMaker.createRoom`**: a server-made room has
+    no Bloxity matchmaker relay, so `joinById` through the lobby's relay answers 404 "room not found"
+    (that bug put every player into one shared kitchen). The lobby sends each member `start`
+    { pad, team, ticket, size, members, host } (the host = first member also gets `tickets`); the host
+    resolves a fresh endpoint and `client.create("kitchen", { size, tickets, ticket, private: true })`,
+    then sends the lobby `kitchenOpen` { team, where: "<relayRoomId>~<roomId>" } (bare id in local dev),
+    which relays `kitchen` { team, where } to the others; they `joinById` through that relay. The host's
+    `kitchenFailed`, leaving, or no answer within `KITCHEN_OPEN_SECONDS` = `startFailed` { pad } to the
+    rest (they cook offline, out of the lobby). Everyone leaves the lobby once in the kitchen. `onAuth` refuses a join without an unused ticket.
     `autoDispose` is off (Colyseus would dispose an empty room after a refused join): it closes when
     the last member leaves or nobody arrived within `KITCHEN_JOIN_SECONDS`. LOBBY on the client leaves
     it and matchmakes into a lobby again.
@@ -42,6 +47,7 @@ no persistence, the client keeps its localStorage save).
   size); each member's `sale` counts once per `SALE_MIN_MS`; reaching it broadcasts `teamGoal { count }`
   once. Intro cutscene SKIP: `skipIntro` (once per member) broadcasts `introSkip { votes, total }`; the client skips when votes >= total (a member leaving re-broadcasts). `save.ts` keeps the client's achievements / book / quests / cosmetics / counters / rating /
   tutorial / dayStats fields (bounded). Tests: `test/Team.test.ts`.
+- Kitchen co-op stations (`test/Oven.test.ts`): `PlayerState.seat` (lowest free 0..3 on join = the chef's prep spot) and `prep` (`prepStage` { stage }, `PREP_STAGES`). The shared oven `KitchenState.ovens` (`OvenSlot` x size, ticked every `OVEN_TICK_MS` by `stepSlot`: idle -> load -> bake -> done -> unload -> ready): `ovenLoad` { slot, tag, golden, recipe, prepTime, bake } into an idle slot (else `ovenRefused` { kind: "load", tag }); `ovenPull` { slot } by anyone while done (bake score: perfect within `OVEN_PERFECT_S`, else `OVEN_OVERBAKE`; broadcasts `ovenPulled`); after `OVEN_OVERDONE_S` it burns by itself (`ovenPulled` { burnt: true }); `ovenTake` { slot } when ready by the owner, or anyone once `reserve` (`OVEN_RESERVE_S`) ran out or the owner left -> `ovenTaken` with the pizza's data to the taker. Keep the `OVEN_*` values in step with the client's `KITCHEN.quality` / `ovenShare`.
 - Classes: the lobby rolls class spins (`classSpin { id, count 1|3 }` -> `classSpinResult { id, rolls }`,
   `rollClass` in `players.ts`, weights `CLASS_ODDS` in hundredths of a percent, one request per
   `CLASS_SPIN_MIN_MS`); the client pays the Wins. `PlayerState.outfit` = the worn class outfit (join
@@ -58,9 +64,8 @@ no persistence, the client keeps its localStorage save).
   `padEnter` { pad } on an idle pad makes you the owner (`picking`, `PAD_PICK_SECONDS`, then the pad
   frees with `padRefused` reason "timeout"); the owner's `padSize` { size 1..4 } starts at once when
   the team is already that big (size 1 = solo), else `queue` (`PAD_QUEUE_SECONDS`; others may
-  `padEnter`; full or out of time -> start with whoever is in). Start creates the team's kitchen
-  room (one seat per member) and sends each member `start` (above; `startFailed` { pad } if it could
-  not be created) and shows `starting` for `PAD_START_SECONDS`.
+  `padEnter`; full or out of time -> start with whoever is in). Start sends each member `start`
+  (above: the host opens the kitchen) and shows `starting` for `PAD_START_SECONDS`.
   `padFriends` { on, friends: [userId] } (owner; the client's SDK friend list) keeps non-friends out.
   `padLeave` (or leaving the lobby room) leaves; an owner leaving hands the pad to the next member
   (friends-only switches off). Refusals: `padRefused` { pad, reason: "busy" | "full" | "friends" |

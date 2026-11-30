@@ -5,17 +5,39 @@
 // - `lobby`: the shared night street. The deploy workflow sends ROOM_MAX_CLIENTS as `roomSize`
 //   (Bloxity matchmaker: 2..100), so the matchmaker fills lobbies of this size and opens another
 //   when one is full. Players form teams on the pads here.
-// - `kitchen`: one PRIVATE room per team, created by the lobby when a pad starts, sized to the team
-//   (1..TEAM_SIZE_MAX). Only that team can join it (one ticket per member).
+// - `kitchen`: one PRIVATE room per team, sized to the team (1..TEAM_SIZE_MAX). When a pad starts
+//   the lobby makes one ticket per member; the team's host creates the room with them (through the
+//   Bloxity matchmaker, so the others can reach it through its relay) and only that team can join.
 export const ROOM_MAX_CLIENTS = 20; // lobby size (keep the name: deploy.yml reads it)
 export const LOBBY_MAX_CLIENTS = ROOM_MAX_CLIENTS;
 export const TEAM_SIZE_MAX = 4; // players per kitchen, the local player included
 // A kitchen nobody reaches within this time closes (the team's clients failed to join).
 export const KITCHEN_JOIN_SECONDS = 30;
+// The team's host opens the kitchen (client.create through a freshly resolved Bloxity endpoint) and
+// tells the lobby where it is (`kitchenOpen` { team, where }); the lobby relays that to the other
+// members. A host that has not answered within this time = the team cooks offline (`startFailed`).
+export const KITCHEN_OPEN_SECONDS = 20;
+// `where` = "<relayRoomId>~<colyseusRoomId>" on Bloxity, or the bare room id (local dev).
+export const WHERE_PATTERN = /^[A-Za-z0-9_-]{1,64}(~[A-Za-z0-9_-]{1,64})?$/;
 // Team goal in a kitchen: this many pizzas per seat, counted from every member's `sale`; a member
 // may count at most one sale per SALE_MIN_MS (a pizza takes far longer than that).
 export const TEAM_GOAL_PER_SEAT = 12;
 export const SALE_MIN_MS = 2000;
+
+// The team's shared oven (KitchenState.ovens, one pizza spot per seat). Keep in step with the
+// client's KITCHEN.quality (perfect / overdone / overBake) and KITCHEN.ovenShare by hand.
+// Anyone may pull a done pizza out (so a teammate can save it from burning); a ready pizza waits on
+// the shelf for its owner for OVEN_RESERVE_S, then anyone may take it.
+export const OVEN_TICK_MS = 100;
+export const OVEN_LOAD_S = 1.55; // peel in
+export const OVEN_UNLOAD_S = 1.1; // peel out
+export const OVEN_PERFECT_S = 3; // pulled within this long after the ding = perfect
+export const OVEN_OVERDONE_S = 9; // after the ding: burnt, the oven spits it out
+export const OVEN_OVERBAKE = 0.55; // bake score of a pizza pulled late
+export const OVEN_RESERVE_S = 20;
+export const OVEN_BAKE_MIN_S = 1;
+export const OVEN_BAKE_MAX_S = 30;
+export const PREP_STAGES = ["", "dough", "rolled", "sauced", "cheesed"];
 
 // The id the game is registered under on bloxity.io (client GAME_SLUG), for token verification.
 export const GAME_SLUG = process.env.BLOXITY_GAME_SLUG || process.env.BLOXITY_GAME_ID || "cook-pizzas";

@@ -87,18 +87,33 @@ describe("lobby + kitchen rooms", () => {
     await sleep(150);
     assert.strictEqual(pad.phase, "starting");
     assert.ok(starts.a && starts.b && !starts.c);
-    assert.strictEqual(starts.a.roomId, starts.b.roomId, "one kitchen for the team");
+    assert.strictEqual(starts.a.team, starts.b.team, "one team");
     assert.notStrictEqual(starts.a.ticket, starts.b.ticket);
+    assert.strictEqual(starts.a.host, true, "the first member opens the kitchen");
+    assert.strictEqual(starts.b.host, false);
+    assert.deepStrictEqual(starts.a.tickets, [starts.a.ticket, starts.b.ticket]);
+    assert.strictEqual(starts.b.tickets, undefined, "only the host gets every ticket");
 
-    const kitchen: Any = colyseus.getRoomById(starts.a.roomId);
+    // The host creates the kitchen (on Bloxity: through a freshly resolved endpoint) and says where.
+    const where: Any[] = [];
+    b.onMessage("kitchen", (m) => where.push(m));
+    const ka = await colyseus.sdk.create("kitchen", { size: starts.a.size, tickets: starts.a.tickets, ticket: starts.a.ticket, private: true, name: "A" });
+    b.send("kitchenOpen", { team: starts.a.team, where: ka.roomId }); // not the host: ignored
+    a.send("kitchenOpen", { team: starts.a.team, where: "bad where!" }); // malformed: ignored
+    await sleep(50);
+    assert.strictEqual(where.length, 0);
+    a.send("kitchenOpen", { team: starts.a.team, where: `relay-1~${ka.roomId}` });
+    await sleep(50);
+    assert.deepStrictEqual(where, [{ team: starts.a.team, where: `relay-1~${ka.roomId}` }]);
+
+    const kitchen: Any = colyseus.getRoomById(ka.roomId);
     assert.strictEqual(kitchen.maxClients, 2);
-    await assert.rejects(colyseus.sdk.join("kitchen", { ticket: starts.a.ticket }), "private: never matched by join / joinOrCreate");
+    await assert.rejects(colyseus.sdk.join("kitchen", { ticket: starts.b.ticket }), "private: never matched by join / joinOrCreate");
 
-    await assert.rejects(colyseus.sdk.joinById(starts.a.roomId, { name: "C" }), "no ticket: refused");
-    await assert.rejects(colyseus.sdk.joinById(starts.a.roomId, { ticket: "made-up" }), "bad ticket: refused");
-    const ka = await colyseus.sdk.joinById(starts.a.roomId, { ticket: starts.a.ticket, name: "A" });
-    await assert.rejects(colyseus.sdk.joinById(starts.a.roomId, { ticket: starts.a.ticket }), "a ticket seats one player");
-    const kb = await colyseus.sdk.joinById(starts.b.roomId, { ticket: starts.b.ticket, name: "B" });
+    await assert.rejects(colyseus.sdk.joinById(ka.roomId, { name: "C" }), "no ticket: refused");
+    await assert.rejects(colyseus.sdk.joinById(ka.roomId, { ticket: "made-up" }), "bad ticket: refused");
+    await assert.rejects(colyseus.sdk.joinById(ka.roomId, { ticket: starts.a.ticket }), "a ticket seats one player");
+    const kb = await colyseus.sdk.joinById(ka.roomId, { ticket: starts.b.ticket, name: "B" });
     await sleep(50);
     assert.strictEqual(kitchen.state.players.size, 2);
     assert.strictEqual(kitchen.state.size, 2);
@@ -108,6 +123,32 @@ describe("lobby + kitchen rooms", () => {
     assert.strictEqual(kitchen.state.players.get(kb.sessionId).hold, "carry");
     await ka.leave();
     await kb.leave();
+  });
+
+  it("a host that cannot open the kitchen (or leaves) sends the rest of the team offline", async () => {
+    const lobby: Any = await colyseus.createRoom("lobby", {});
+    const a = await colyseus.connectTo(lobby, { name: "A" });
+    const b = await colyseus.connectTo(lobby, { name: "B" });
+    const starts: Record<string, Any> = {};
+    a.onMessage("start", (m) => (starts.a = m));
+    b.onMessage("start", (m) => (starts.b = m));
+    const failed: Any[] = [];
+    b.onMessage("startFailed", (m) => failed.push(m));
+    b.onMessage("kitchen", () => assert.fail("no kitchen was opened"));
+    a.send("padEnter", { pad: 0 });
+    await sleep(30);
+    a.send("padSize", { size: 2 });
+    await sleep(30);
+    b.send("padEnter", { pad: 0 });
+    await sleep(100);
+    b.send("kitchenFailed", { team: starts.a.team }); // not the host: ignored
+    await sleep(50);
+    assert.strictEqual(failed.length, 0);
+    a.send("kitchenFailed", { team: starts.a.team });
+    await sleep(50);
+    assert.deepStrictEqual(failed, [{ pad: 0 }]);
+    a.send("kitchenOpen", { team: starts.a.team, where: "late" }); // too late: the team is closed
+    await sleep(50);
   });
 
   it("solo (size 1 or the PLAY pad) gets a 1-seat kitchen; friends-only keeps strangers out; an empty pad resets", async () => {
@@ -126,13 +167,15 @@ describe("lobby + kitchen rooms", () => {
     a.send("padSize", { size: 1 });
     await sleep(150);
     assert.strictEqual(aStarts.length, 1);
-    assert.strictEqual((colyseus.getRoomById(aStarts[0].roomId) as Any).maxClients, 1);
+    assert.strictEqual(aStarts[0].size, 1);
+    assert.strictEqual(aStarts[0].host, true);
+    assert.strictEqual(aStarts[0].tickets.length, 1);
 
     a.send("solo");
     await sleep(150);
     assert.strictEqual(aStarts.length, 2);
     assert.strictEqual(aStarts[1].pad, -1);
-    assert.notStrictEqual(aStarts[1].roomId, aStarts[0].roomId);
+    assert.notStrictEqual(aStarts[1].team, aStarts[0].team);
 
     b.send("padEnter", { pad: 2 });
     await sleep(30);

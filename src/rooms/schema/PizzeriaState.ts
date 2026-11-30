@@ -22,6 +22,8 @@ export const PlayerState = schema(
     hat: t.string().default(""), // cosmetic hat id ("" = none; client COSMETICS.hat)
     outfit: t.string().default(""), // worn class outfit = class id ("" = none; client CLASSES)
     pad: t.int8().default(-1), // lobby only: the team pad the player stands in, -1 = none
+    seat: t.int8().default(-1), // kitchen only: 0..size-1, picks this chef's prep spot on the island
+    prep: t.string().default(""), // kitchen only: the stage of the pizza on their prep spot ("" = none)
   },
   "PlayerState",
 );
@@ -52,10 +54,36 @@ export const LobbyState = schema(
 );
 export type LobbyState = SchemaType<typeof LobbyState>;
 
+// One pizza spot in the team's shared oven (KitchenRoom oven* messages, tickOvens). The pizza's
+// look and quality travel with it, so whoever pulls or takes it out can rebuild it.
+//   idle -> load (peel in, OVEN_LOAD_S) -> bake (`bake` s) -> done (pull it! after
+//   OVEN_OVERDONE_S it burns) -> unload (peel out, OVEN_UNLOAD_S) -> ready (on the shelf) -> idle
+export const OvenSlot = schema(
+  {
+    state: t.string().default("idle"),
+    t: t.float32().default(0), // seconds in this state
+    tag: t.string().default(""), // the loader's id for this pizza (matches their own copy)
+    owner: t.string().default(""), // sessionId of who put it in
+    ownerName: t.string().default(""),
+    golden: t.boolean().default(false),
+    recipe: t.string().default("plain"), // recipe id ("plain" = cheese only)
+    prepTime: t.float32().default(0), // hand prep seconds (quality stars)
+    bake: t.float32().default(6), // seconds to bake (the loader's oven perks)
+    bakeScore: t.float32().default(0), // set when pulled: 1 = perfect, OVEN_OVERBAKE later, 0 burnt
+    burnt: t.boolean().default(false),
+    puller: t.string().default(""), // sessionId of who pulled it out ("" = it burnt)
+    pullerName: t.string().default(""),
+    reserve: t.float32().default(0), // ready: seconds left that only the owner may take it
+  },
+  "OvenSlot",
+);
+export type OvenSlot = SchemaType<typeof OvenSlot>;
+
 // `kitchen` room: one team's private pizzeria.
 export const KitchenState = schema(
   {
     players: t.map(PlayerState), // keyed by sessionId
+    ovens: t.array(OvenSlot), // the shared oven: one pizza spot per seat
     size: t.uint8().default(1), // the team size picked on the pad (seats in this room)
     // Team goal: pizzas sold by everyone in this kitchen (`sale`), goal = TEAM_GOAL_PER_SEAT x size.
     goalDone: t.uint16().default(0),

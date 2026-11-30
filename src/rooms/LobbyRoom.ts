@@ -1,7 +1,9 @@
-import { Room, Client, CloseCode, matchMaker } from "colyseus";
+import { Room, Client, CloseCode } from "colyseus";
+import { randomUUID } from "node:crypto";
 import { LobbyState, PadState } from "./schema/PizzeriaState.js";
 import {
   FRIENDS_MAX,
+  KITCHEN_OPEN_SECONDS,
   LOBBY_MAX_CLIENTS,
   PAD_COUNT,
   PAD_PICK_SECONDS,
@@ -10,6 +12,7 @@ import {
   RECONNECT_SECONDS,
   TEAM_SIZE_MAX,
   USER_ID_MAX,
+  WHERE_PATTERN,
   CLASS_SPIN_COUNTS,
   CLASS_SPIN_MIN_MS,
 } from "../constants.js";
@@ -20,9 +23,13 @@ import { makeTickets } from "./KitchenRoom.js";
 /**
  * The shared lobby (night street): up to LOBBY_MAX_CLIENTS players, joined through the Bloxity
  * matchmaker with joinOrCreate("lobby", { token, ... }). Everyone sees everyone; the team pads
- * run here. When a team starts (full, or the queue clock ran out) this room creates the team's
- * private `kitchen` room sized to the team and sends each member `start` { pad, roomId, ticket,
- * size, members }; the client joins that room by id and leaves the lobby.
+ * run here. When a team starts (full, or the queue clock ran out) this room makes one ticket per
+ * member and sends each member `start` { pad, team, ticket, size, members, host }. The host (first
+ * member) also gets every ticket and creates the private `kitchen` room itself, through a freshly
+ * resolved Bloxity endpoint (a room made here with matchMaker.createRoom has no matchmaker relay, so
+ * the clients cannot reach it on Bloxity), then sends `kitchenOpen` { team, where }; the lobby
+ * relays `kitchen` { team, where } to the others, who join it by id through its relay. No answer
+ * within KITCHEN_OPEN_SECONDS (or `kitchenFailed` from the host) = `startFailed` { pad } to the rest.
  */
 export class LobbyRoom extends Room<{ state: LobbyState }> {
   state = new LobbyState();
@@ -36,6 +43,8 @@ export class LobbyRoom extends Room<{ state: LobbyState }> {
   // Server saves (saves.ts): loaded on every join, written on `saveProgress`.
   private saves = new SaveKeeper(this, "LobbyRoom");
   private lastSpin = new Map<string, number>();
+  // Teams whose host is opening the kitchen: team id -> { pad, members (host first), timer }.
+  private opening = new Map<string, { pad: number; members: string[]; timer: { clear(): void } }>();
 
   messages = {
     ready: (client: Client) => this.saves.onReady(client),
@@ -91,9 +100,37 @@ export class LobbyRoom extends Room<{ state: LobbyState }> {
     solo: (client: Client) => {
       if (!this.state.players.has(client.sessionId)) return;
       this.leavePad(client.sessionId);
-      void this.startTeam(-1, [client.sessionId]);
+      this.startTeam(-1, [client.sessionId]);
+    },
+    // The team's host created the kitchen: { team, where } ("<relayRoomId>~<roomId>", or the bare
+    // room id in local dev). Relayed to the other members as `kitchen` { team, where }.
+    kitchenOpen: (client: Client, msg: { team?: unknown; where?: unknown }) => {
+      const t = this.hostTeam(client.sessionId, msg?.team);
+      if (!t || typeof msg?.where !== "string" || !WHERE_PATTERN.test(msg.where)) return;
+      this.closeTeam(String(msg.team));
+      for (const sid of t.members.slice(1)) this.clients.find((c) => c.sessionId === sid)?.send("kitchen", { team: msg.team, where: msg.where });
+    },
+    // The host could not create the kitchen: the others cook offline.
+    kitchenFailed: (client: Client, msg: { team?: unknown }) => {
+      const t = this.hostTeam(client.sessionId, msg?.team);
+      if (t) this.failTeam(String(msg!.team));
     },
   };
+
+  private hostTeam(sid: string, team: unknown) {
+    const t = typeof team === "string" ? this.opening.get(team) : undefined;
+    return t && t.members[0] === sid ? t : undefined;
+  }
+  private closeTeam(team: string) {
+    this.opening.get(team)?.timer.clear();
+    this.opening.delete(team);
+  }
+  private failTeam(team: string) {
+    const t = this.opening.get(team);
+    if (!t) return;
+    this.closeTeam(team);
+    for (const sid of t.members.slice(1)) this.clients.find((c) => c.sessionId === sid)?.send("startFailed", { pad: t.pad });
+  }
 
   onCreate() {
     for (let i = 0; i < PAD_COUNT; i++) {
@@ -115,6 +152,8 @@ export class LobbyRoom extends Room<{ state: LobbyState }> {
   // seat for RECONNECT_SECONDS.
   async onLeave(client: Client, code?: number) {
     this.leavePad(client.sessionId);
+    // A host that left without opening the kitchen: the rest of the team cooks offline.
+    for (const [team, t] of this.opening) if (t.members[0] === client.sessionId) this.failTeam(team);
     if (code !== CloseCode.CONSENTED) {
       try {
         await this.allowReconnection(client, RECONNECT_SECONDS);
@@ -219,23 +258,21 @@ export class LobbyRoom extends Room<{ state: LobbyState }> {
     // A team that ran out of time goes with who's in: the kitchen has exactly one seat per member.
     const members = [...pad.members];
     this.setPhase(i, "starting", PAD_START_SECONDS);
-    void this.startTeam(i, members);
+    this.startTeam(i, members);
   }
 
-  // Creates the team's private kitchen (on this server, so the clients reach it through the
-  // endpoint they already use) and sends each member their ticket. `pad` -1 = solo.
-  private async startTeam(pad: number, members: string[]) {
+  // Hands each member a ticket; the host (first member) gets them all and opens the kitchen
+  // (see the class comment). `pad` -1 = solo.
+  private startTeam(pad: number, members: string[]) {
     const tickets = makeTickets(members.length);
-    try {
-      const room = await matchMaker.createRoom("kitchen", { size: members.length, tickets });
-      members.forEach((sid, k) => {
-        const c = this.clients.find((c) => c.sessionId === sid);
-        c?.send("start", { pad, roomId: room.roomId, ticket: tickets[k], size: members.length, members });
-      });
-    } catch (err) {
-      console.warn("[lobby] could not create a kitchen", err);
-      for (const sid of members) this.clients.find((c) => c.sessionId === sid)?.send("startFailed", { pad });
-    }
+    const team = randomUUID();
+    const timer = this.clock.setTimeout(() => this.failTeam(team), KITCHEN_OPEN_SECONDS * 1000);
+    this.opening.set(team, { pad, members, timer });
+    members.forEach((sid, k) => {
+      const c = this.clients.find((c) => c.sessionId === sid);
+      const host = k === 0;
+      c?.send("start", { pad, team, ticket: tickets[k], size: members.length, members, host, ...(host ? { tickets } : {}) });
+    });
   }
 
   private tickPads() {
